@@ -80,6 +80,47 @@ Failure one: the mass-assignment probe returns 204 but nothing changed -- no new
 One admission, stated plainly: on the last three mature-API engagements, the finding that paid was never the one the client's prior scanner reported -- it was a legacy version path (`/api/v1/`, kept alive for one enterprise customer's integration) that skipped the tenant middleware the v2 routes all shared. API9 is not inventory hygiene theater; on real estates the old version is where the authorization model predates the lesson.
 
 An API is only as secure as its least-guarded resolver, and you will never find that resolver with payloads -- you find it by asking the object graph who is allowed to speak.
+## The dialectic: the strongest defense, stated honestly
+
+Give the API defense its best case. A well-built API platform can enforce: object-level authorization centralized in a policy layer (OPA or an authorization middleware keyed on route + object type, not scattered in handlers), schema-validated request bodies with strict additionalProperties:false so mass assignment cannot land, non-sequential identifiers (UUIDv4 or opaque handles) with per-object ACL checks, per-token rate limits tied to identity rather than IP, and CI tests that replay every route with a second tenant's object ID and fail the build on a 200. Stated that way, BOLA is structurally impossible: no request reaches a handler without the policy layer answering "does this subject own this object?"
+
+The bypass evolution against that stack is real, and each rung exists because I have hit it. Centralized policy dies to the route that was never registered in it -- a new endpoint ships, the middleware allowlist defaults to allow, and the one unregistered route carries the whole class. Strict schema validation dies to the parameter that is validated but never authorized: the schema in the body is clean, but the object ID in the query string or the JSON path was never policy-relevant. UUID identifiers die to the leak, not the guess: identifiers appear in response bodies of other endpoints, in webhook URLs, in export filenames, and enumeration was never the requirement -- possession of one valid ID is. CI replay tests die to test drift: the route matrix is generated from the OpenAPI spec, and the routes that only exist in the deployed build (the internal one, the beta flag) are absent from the spec.
+## End-to-end trace: one BOLA request, from guess to takeover
+
+Follow one artifact: a GET request that reads another tenant's object.
+
+1. Context. The tester holds two accounts, A and B, in the same API. Account B creates an invoice; the response body includes id: 8f14e45f-invoice-... Transition: authorization boundary becomes a concrete object handle.
+2. Clone. The tester replays the exact request account B sent -- same route, same headers -- with account A's token, changing only the object ID.
+3. Edge. Any gateway sees a fully authenticated, correctly scoped, rate-compliant request. Transition: the probe becomes invisible at every layer that checks identity.
+4. Handler. The route's code loads the object by ID from the repository; no ownership predicate exists in the query. Transition: data access becomes an authorization decision that was never made.
+5. Response. 200 with the serialized object. Transition: the missing predicate becomes disclosed data.
+6. Escalation. The same pattern is replayed against write routes -- PATCH on the object ID, then a password-reset route keyed on the same object graph.
+
+## Actor tiers: the same endpoint, three opponents
+
+Script kiddie: swaps IDs by hand in Burp Repeater, sequential where the API still uses integers, and triggers rate limits or WAF blocks with high request volume. Defenders see spike patterns on a single route from one token -- the visible tier, and the one most API anomaly rules are tuned for.
+
+Organized intrusion set: harvests identifiers from every place APIs leak them -- export links, webhook registrations, referral URLs -- and probes at one request per route per hour across a pool of free-tier tokens.
+
+Advanced actor: skips probing entirely. They use the API the way a legitimate integration would, guided by documentation for the partner program they joined, and exploit only the authorization model's blind spots that a partner is structurally allowed to have.
+
+## Detection engineering artifact: Splunk for cross-tenant object reads
+
+The rule that pays on real API logs -- flag tokens reading object IDs they never created:
+
+```spl
+index=api_access sourcetype=api:routes
+| rex field=uri "/invoices/(?<invoice_id>[A-Za-z0-9\-]+)"
+| lookup invoice_owners invoice_id OUTPUT owner_token
+| where isnotnull(owner_token) AND owner_token != auth_token
+| stats count by auth_token, invoice_id
+```
+
+False-positive budget: the invoice_owners lookup only works if object ownership is materialized somewhere queryable -- most shops have it in the database and nowhere else, which is the real prerequisite of this rule.
+
+## What I would hunt next
+
+The adjacent surface this topic implies. Read-your-writes authorization gaps in event-driven flows: the object is updated via a queue, and the consumer applies the write without the ownership context the HTTP path enforced -- I would hunt every async consumer that trusts producer-validated input. Batch endpoints: the per-object authorization done in the single-item route is often absent in the /batch variant, and I would replay every batch route with mixed-ownership payloads. The object graph is the attack surface; hunt every path that reaches it without passing the front door.
 
 ---
 
