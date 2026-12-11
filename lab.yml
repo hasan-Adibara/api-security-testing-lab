@@ -1,0 +1,26 @@
+# Lab: vulnerable API target for the two-account oracle POC
+# Scope: run locally only. The API below is deliberately broken (BOLA,
+# mass assignment). Bind it to localhost and never expose it.
+#
+# The POC (v5-poc/api-security-testing-lab-poc.py) already embeds this
+# target in-process, so the fastest path is:
+#   python3 v5-poc/api-security-testing-lab-poc.py
+#
+# For a standalone target instead:
+#   docker compose -f v5-lab/api-security-testing-lab-lab.yml up --build
+#   python3 v5-poc/api-security-testing-lab-poc.py   # prober only, see note
+#   curl -s -H "Authorization: Bearer token-A" http://localhost:5000/invoices/2
+#   -> {"owner": "userB", "amount": 9800, ...}   # BOLA confirmed by hand
+#
+# Budget: under 10 minutes.
+services:
+  vulnapi:
+    image: python:3.12-alpine
+    working_dir: /app
+    volumes:
+      - ./api-security-testing-lab-app:/app:ro
+    command: python app.py
+    ports:
+      - "127.0.0.1:5000:5000"
+    # One-shot seed check after boot:
+    #   docker compose exec vulnapi python -c "import app; print(app.DB)"
